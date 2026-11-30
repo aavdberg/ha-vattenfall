@@ -5,6 +5,7 @@ import json
 import re
 from dataclasses import dataclass
 from time import time
+from urllib.parse import urljoin, urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 from homeassistant.config_entries import ConfigEntry
@@ -15,6 +16,7 @@ from .const import CONF_ACCESS_TOKEN, CONF_SUBSCRIPTION_KEY, CONF_VF_CONTEXT
 from .oauth import OAuthError, OAuthTokens, async_refresh, async_verify_identity
 
 _PORTAL = "https://www.vattenfall.nl/service/mijn-vattenfall/"
+_PORTAL_SCRIPT_LIMIT = 8_388_608
 INITIALIZATION_URL = (
     "https://api.vattenfall.nl/initialisation-api-prd/api/v2/initialisation"
 )
@@ -70,16 +72,29 @@ async def async_application_keys(session: ClientSession) -> ApplicationKeys:
     try:
         async with asyncio.timeout(90):
             html = (await _read(session, _PORTAL, 1_048_576)).decode("utf-8")
-            scripts = dict.fromkeys(
-                re.findall(
-                    r"""(?:src|href)=["'](?:\./)?(chunk-[\w-]+\.js)["']""",
-                    html,
-                )
-            )
-            for name in list(scripts)[:12]:
-                source = (await _read(session, f"{_PORTAL}{name}", 4_194_304)).decode(
-                    "utf-8"
-                )
+            portal_origin = urlsplit(_PORTAL)
+            scripts = []
+            for reference in re.findall(
+                r"""(?:src|href)=["']([^"']+\.js(?:\?[^"']*)?)["']""", html
+            ):
+                url = urljoin(_PORTAL, reference)
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme != portal_origin.scheme
+                    or parsed.netloc != portal_origin.netloc
+                    or re.fullmatch(
+                        r"(?:chunk|main)-[\w-]+\.js",
+                        parsed.path.rsplit("/", 1)[-1],
+                    )
+                    is None
+                    or url in scripts
+                ):
+                    continue
+                scripts.append(url)
+            for url in scripts[:12]:
+                source = (
+                    await _read(session, url, _PORTAL_SCRIPT_LIMIT)
+                ).decode("utf-8")
                 values = []
                 for field in (
                     "cepTouchPointSubscriptionKey",

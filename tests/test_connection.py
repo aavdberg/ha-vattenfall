@@ -241,11 +241,21 @@ async def test_production_authorization_never_saves_partial_tokens(payload, outc
         await async_authorize(attempt, callback(attempt))
 
 
-async def test_public_application_keys_are_discovered_without_authentication():
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        "chunk-config.js",
+        "main-5RQHES3Z.js",
+    ],
+)
+async def test_public_application_keys_are_discovered_without_authentication(bundle):
     session = MagicMock(spec=ClientSession)
     session.get.side_effect = [
         response(
-            raw=b'<link href="chunk-empty.js"><script src="chunk-config.js"></script>'
+            raw=(
+                '<link href="chunk-empty.js">'
+                f'<script src="{bundle}"></script>'
+            ).encode()
         ),
         response(raw=b"const uninteresting = true"),
         response(
@@ -260,6 +270,24 @@ async def test_public_application_keys_are_discovered_without_authentication():
     assert all(
         call.kwargs["allow_redirects"] is False for call in session.get.call_args_list
     )
+
+
+async def test_public_application_keys_support_current_large_main_bundle():
+    session = MagicMock(spec=ClientSession)
+    padding = b"x" * 4_300_000
+    session.get.side_effect = [
+        response(raw=b'<script src="main-current.js"></script>'),
+        response(
+            raw=(
+                padding
+                + (
+                    f"const cfg={{cepTouchPointSubscriptionKey:`{KEYS.contracts}`,"
+                    f"ocpApimSubscriptionInitialisationKey:'{KEYS.initialization}'}}"
+                ).encode()
+            )
+        ),
+    ]
+    assert await async_application_keys(session) == KEYS
 
 
 async def test_bootstrap_change_or_redirect_is_not_silently_accepted():
