@@ -129,6 +129,23 @@ test("disconnect prevents an overlapping transfer from rearming the pairing", as
   assert.equal(saved.status.state, "disconnected");
 });
 
+test("disconnect immediately revokes capture while teardown is queued", async () => {
+  const {api, saved, calls, companion, pair} = fixture();
+  await pair();
+  const queried = deferred();
+  api.tabs.query = async () => queried.promise;
+  const transfer = companion.transfer();
+  await Promise.resolve();
+  const disconnect = companion.disconnect();
+  await companion.capture(request());
+  assert.equal(calls.filter(call => call.func === deliverInHa).length, 0);
+  queried.resolve([{id: 2, url: PORTAL_URL}]);
+  await assert.rejects(transfer, /setup_cancelled/);
+  await disconnect;
+  assert.equal(saved.pairing, undefined);
+  assert.equal(saved.status.state, "disconnected");
+});
+
 test("disconnect prevents an overlapping connect from recreating the pairing", async () => {
   const {api, saved, companion} = fixture();
   const queried = deferred();

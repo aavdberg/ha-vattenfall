@@ -6,7 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PortalCredentials, VattenfallClient
-from .connection import RenewableSession
+from .connection import RenewableSession, clear_refresh_state
 from .const import CONF_ACCESS_TOKEN, CONF_SUBSCRIPTION_KEY, CONF_VF_CONTEXT
 from .coordinator import VattenfallCoordinator, VattenfallOverviewCoordinator
 
@@ -39,3 +39,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: VattenfallConfigEntry) -
 async def async_unload_entry(hass: HomeAssistant, entry: VattenfallConfigEntry) -> bool:
     """Unload entities and their coordinator listeners."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: VattenfallConfigEntry) -> None:
+    """Discard pending credential rotation after the entry is deleted."""
+    clear_refresh_state(hass, entry.entry_id)

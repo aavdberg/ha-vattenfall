@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.setup import async_setup_component
 
+from custom_components.vattenfall import async_remove_entry
 from custom_components.vattenfall.api import PortalAuthError, PortalConnectionError
 from custom_components.vattenfall.config_flow import VattenfallConfigFlow
 from custom_components.vattenfall.connection import (
@@ -518,11 +519,23 @@ async def test_refresh_verification_retry_reuses_rotated_credentials(hass):
     ):
         with pytest.raises(PortalConnectionError, match="cannot_connect"):
             await manager.async_credentials()
-        result = await manager.async_credentials()
+        result = await RenewableSession(hass, entry).async_credentials()
     assert result.access_token == "rotated-id-token"
     assert entry.data["refresh_token"] == "rotated-refresh-token"
     assert verify.await_count == 2
     assert session.post.call_count == 1
+
+
+async def test_removed_entry_discards_pending_refresh(hass):
+    entry = entry_for(hass, replace(credentials(), expires_at=time() - 1))
+    first = RenewableSession(hass, entry)
+    first._refresh.id_token = credentials().id_token
+    first._refresh.refresh_token = credentials().refresh_token
+    first._refresh.payload = token()
+    await async_remove_entry(hass, entry)
+    second = RenewableSession(hass, entry)
+    assert second._refresh.payload is None
+    assert first._refresh.payload is None
 
 
 async def prepare_flow(hass):

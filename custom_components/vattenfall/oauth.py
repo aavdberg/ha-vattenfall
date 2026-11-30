@@ -217,10 +217,12 @@ class OAuthTokens:
 class OAuthRefreshState:
     """Retain a rotated response only until its identity can be verified."""
 
+    id_token: str | None = None
     refresh_token: str | None = None
     payload: dict[str, object] | None = None
 
     def clear(self) -> None:
+        self.id_token = None
         self.refresh_token = None
         self.payload = None
 
@@ -426,7 +428,7 @@ async def async_refresh(
 ) -> OAuthTokens:
     """Refresh once; rotation is returned for atomic config-entry persistence."""
     retry = state if state is not None else OAuthRefreshState()
-    if retry.refresh_token != tokens.refresh_token:
+    if retry.id_token != tokens.id_token or retry.refresh_token != tokens.refresh_token:
         retry.clear()
     try:
         async with (
@@ -445,6 +447,7 @@ async def async_refresh(
                         "scope": tokens.scope,
                     },
                 )
+                retry.id_token = tokens.id_token
                 retry.refresh_token = tokens.refresh_token
                 retry.payload = payload
             attempt = OAuthAttempt("", "", tokens.scope, 0, tokens.nonce)

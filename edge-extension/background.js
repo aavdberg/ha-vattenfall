@@ -2,6 +2,7 @@ import {PORTAL_URL, CONTRACTS_URL, allowedHaUrl, sessionHeaders, connectInHa, de
 
 export function createCompanion(api, now = Date.now) {
   let busy = false;
+  let captureAllowed = true;
   let generation = 0;
   let mutations = Promise.resolve();
   const mutate = (operation) => {
@@ -42,8 +43,9 @@ export function createCompanion(api, now = Date.now) {
         const portal = await api.tabs.create({url: "about:blank", active: true});
         if (attempt !== generation) return cancelled();
         const pairing = {haTabId: tab.id, origin, ...execution.result, portalTabId: portal.id, expiresAt: now() + 600000, armed: false};
-        await api.storage.session.set({pairing});
+        await api.storage.session.set({pairing, pairingRevoked: false});
         await api.alarms.create("pair-expiry", {when: pairing.expiresAt});
+        captureAllowed = true;
         await status("paired", origin);
         await api.tabs.update(portal.id, {url: PORTAL_URL});
       });
@@ -66,12 +68,13 @@ export function createCompanion(api, now = Date.now) {
       });
     },
     async capture(details) {
-      if (busy) return;
+      if (busy || !captureAllowed) return;
       let claimed = false;
       const attempt = generation;
       try {
         const {pairing} = await api.storage.session.get("pairing");
-        if (!pairing) return;
+        const {pairingRevoked} = await api.storage.session.get("pairingRevoked");
+        if (!captureAllowed || pairingRevoked || !pairing) return;
         if (pairing.expiresAt <= now()) {
           await clear();
           await status("expired");
@@ -99,8 +102,11 @@ export function createCompanion(api, now = Date.now) {
       }
     },
     async disconnect() {
+      captureAllowed = false;
       generation++;
+      const revoked = api.storage.session.set({pairingRevoked: true});
       await mutate(async () => {
+        await revoked;
         await clear();
         await status("disconnected");
       });
