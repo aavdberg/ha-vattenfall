@@ -241,11 +241,20 @@ async def test_production_authorization_never_saves_partial_tokens(payload, outc
         await async_authorize(attempt, callback(attempt))
 
 
-async def test_public_application_keys_are_discovered_without_authentication():
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        "chunk-config.js",
+        "main-5RQHES3Z.js",
+    ],
+)
+async def test_public_application_keys_are_discovered_without_authentication(bundle):
     session = MagicMock(spec=ClientSession)
     session.get.side_effect = [
         response(
-            raw=b'<link href="chunk-empty.js"><script src="chunk-config.js"></script>'
+            raw=(
+                f'<link href="chunk-empty.js"><script src="{bundle}"></script>'
+            ).encode()
         ),
         response(raw=b"const uninteresting = true"),
         response(
@@ -260,6 +269,72 @@ async def test_public_application_keys_are_discovered_without_authentication():
     assert all(
         call.kwargs["allow_redirects"] is False for call in session.get.call_args_list
     )
+
+
+async def test_public_application_keys_support_current_large_main_bundle():
+    session = MagicMock(spec=ClientSession)
+    padding = b"x" * 4_300_000
+    session.get.side_effect = [
+        response(raw=b'<script src="main-current.js"></script>'),
+        response(
+            raw=(
+                padding
+                + (
+                    f"const cfg={{cepTouchPointSubscriptionKey:`{KEYS.contracts}`,"
+                    f"ocpApimSubscriptionInitialisationKey:'{KEYS.initialization}'}}"
+                ).encode()
+            )
+        ),
+    ]
+    assert await async_application_keys(session) == KEYS
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://attacker.invalid/main-config.js",
+        "//attacker.invalid/main-config.js",
+        "http://www.vattenfall.nl/main-config.js",
+    ],
+)
+async def test_public_application_keys_reject_cross_origin_bundles(reference):
+    session = MagicMock(spec=ClientSession)
+    session.get.return_value = response(
+        raw=f'<script src="{reference}"></script>'.encode()
+    )
+    with pytest.raises(OAuthError, match="bootstrap_changed"):
+        await async_application_keys(session)
+    assert session.get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected_url"),
+    [
+        (
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-absolute.js",
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-absolute.js",
+        ),
+        (
+            "/service/mijn-vattenfall/main-relative.js",
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-relative.js",
+        ),
+    ],
+)
+async def test_public_application_keys_resolve_same_origin_bundles(
+    reference, expected_url
+):
+    session = MagicMock(spec=ClientSession)
+    session.get.side_effect = [
+        response(raw=f'<script src="{reference}"></script>'.encode()),
+        response(
+            raw=(
+                f"const cfg={{cepTouchPointSubscriptionKey:`{KEYS.contracts}`,"
+                f"ocpApimSubscriptionInitialisationKey:'{KEYS.initialization}'}}"
+            ).encode()
+        ),
+    ]
+    assert await async_application_keys(session) == KEYS
+    assert session.get.call_args_list[1].args == (expected_url,)
 
 
 async def test_bootstrap_change_or_redirect_is_not_silently_accepted():
