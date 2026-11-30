@@ -253,8 +253,7 @@ async def test_public_application_keys_are_discovered_without_authentication(bun
     session.get.side_effect = [
         response(
             raw=(
-                '<link href="chunk-empty.js">'
-                f'<script src="{bundle}"></script>'
+                f'<link href="chunk-empty.js"><script src="{bundle}"></script>'
             ).encode()
         ),
         response(raw=b"const uninteresting = true"),

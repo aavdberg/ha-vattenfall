@@ -92,9 +92,9 @@ async def async_application_keys(session: ClientSession) -> ApplicationKeys:
                     continue
                 scripts.append(url)
             for url in scripts[:12]:
-                source = (
-                    await _read(session, url, _PORTAL_SCRIPT_LIMIT)
-                ).decode("utf-8")
+                source = (await _read(session, url, _PORTAL_SCRIPT_LIMIT)).decode(
+                    "utf-8"
+                )
                 values = []
                 for field in (
                     "cepTouchPointSubscriptionKey",
