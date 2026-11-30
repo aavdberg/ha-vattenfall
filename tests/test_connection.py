@@ -289,6 +289,54 @@ async def test_public_application_keys_support_current_large_main_bundle():
     assert await async_application_keys(session) == KEYS
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://attacker.invalid/main-config.js",
+        "//attacker.invalid/main-config.js",
+        "http://www.vattenfall.nl/main-config.js",
+    ],
+)
+async def test_public_application_keys_reject_cross_origin_bundles(reference):
+    session = MagicMock(spec=ClientSession)
+    session.get.return_value = response(
+        raw=f'<script src="{reference}"></script>'.encode()
+    )
+    with pytest.raises(OAuthError, match="bootstrap_changed"):
+        await async_application_keys(session)
+    assert session.get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected_url"),
+    [
+        (
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-absolute.js",
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-absolute.js",
+        ),
+        (
+            "/service/mijn-vattenfall/main-relative.js",
+            "https://www.vattenfall.nl/service/mijn-vattenfall/main-relative.js",
+        ),
+    ],
+)
+async def test_public_application_keys_resolve_same_origin_bundles(
+    reference, expected_url
+):
+    session = MagicMock(spec=ClientSession)
+    session.get.side_effect = [
+        response(raw=f'<script src="{reference}"></script>'.encode()),
+        response(
+            raw=(
+                f"const cfg={{cepTouchPointSubscriptionKey:`{KEYS.contracts}`,"
+                f"ocpApimSubscriptionInitialisationKey:'{KEYS.initialization}'}}"
+            ).encode()
+        ),
+    ]
+    assert await async_application_keys(session) == KEYS
+    assert session.get.call_args_list[1].args == (expected_url,)
+
+
 async def test_bootstrap_change_or_redirect_is_not_silently_accepted():
     session = MagicMock(spec=ClientSession)
     session.get.return_value = response(
