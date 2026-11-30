@@ -12,14 +12,21 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from .api import PortalAuthError, PortalConnectionError, PortalCredentials
-from .const import CONF_ACCESS_TOKEN, CONF_SUBSCRIPTION_KEY, CONF_VF_CONTEXT
-from .oauth import OAuthError, OAuthTokens, async_refresh, async_verify_identity
+from .const import CONF_ACCESS_TOKEN, CONF_SUBSCRIPTION_KEY, CONF_VF_CONTEXT, DOMAIN
+from .oauth import (
+    OAuthError,
+    OAuthRefreshState,
+    OAuthTokens,
+    async_refresh,
+    async_verify_identity,
+)
 
 _PORTAL = "https://www.vattenfall.nl/service/mijn-vattenfall/"
 _PORTAL_SCRIPT_LIMIT = 8_388_608
 INITIALIZATION_URL = (
     "https://api.vattenfall.nl/initialisation-api-prd/api/v2/initialisation"
 )
+_REFRESH_STATES = f"{DOMAIN}_oauth_refresh_states"
 
 
 @dataclass(frozen=True, repr=False)
@@ -189,6 +196,8 @@ class RenewableSession:
         self._entry = entry
         self._lock = asyncio.Lock()
         self._verified = False
+        states = self._hass.data.setdefault(_REFRESH_STATES, {})
+        self._refresh = states.setdefault(entry.entry_id, OAuthRefreshState())
 
     async def async_credentials(self) -> PortalCredentials:
         async with self._lock:
@@ -204,7 +213,7 @@ class RenewableSession:
                     data["nonce"],
                 )
                 if time() >= tokens.expires_at - 120:
-                    tokens = await async_refresh(tokens)
+                    tokens = await async_refresh(tokens, self._refresh)
                     self._check_current(data)
                     self._check_account(tokens.customer_ids)
                     self._hass.config_entries.async_update_entry(
@@ -256,6 +265,16 @@ class RenewableSession:
             or self._hass.config_entries.async_get_entry(self._entry.entry_id)
             is not self._entry
         ):
+            self._refresh.clear()
             raise PortalConnectionError(
                 "Vattenfall credentials changed during authentication"
             )
+
+
+def clear_refresh_state(hass: HomeAssistant, entry_id: str) -> None:
+    """Discard pending rotated credentials when an entry is removed."""
+    states = hass.data.get(_REFRESH_STATES)
+    if isinstance(states, dict):
+        state = states.pop(entry_id, None)
+        if isinstance(state, OAuthRefreshState):
+            state.clear()

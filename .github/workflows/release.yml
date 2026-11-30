@@ -79,6 +79,9 @@ jobs:
                       archive.writestr(name, json.dumps(manifest, indent=2) + "\n")
                   else:
                       archive.write(path, name)
+              if not Path("LICENSE").is_file():
+                  raise SystemExit("The repository license is required for packaging")
+              archive.write(Path("LICENSE"), "LICENSE")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
               output.write(f"tag={tag}\nbeta={str(beta).lower()}\nskip={str(skip).lower()}\n")
           PY

@@ -85,6 +85,7 @@ class VattenfallConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         super().__init__()
+        self._removed = False
         self._browser_nonce: str | None = None
         self._browser_data: dict[str, str] | None = None
         self._browser_deadline = 0.0
@@ -385,6 +386,8 @@ class VattenfallConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @callback
     def _finish(self, data: Mapping[str, str]) -> ConfigFlowResult:
+        if self._removed:
+            return self.async_abort(reason="login_expired")
         credentials = {key: data[key] for key in _SECRET_FIELDS}
         if self.context["source"] == config_entries.SOURCE_REAUTH:
             return self.async_update_reload_and_abort(
@@ -407,6 +410,7 @@ class VattenfallConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @callback
     def async_remove(self) -> None:
+        self._removed = True
         self._clear_browser()
         self._password_result = None
         self._clear_oauth()

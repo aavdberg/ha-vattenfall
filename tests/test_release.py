@@ -19,6 +19,7 @@ def release_project(tmp_path, monkeypatch):
     (component / "__init__.py").write_text('"""Synthetic integration."""\n')
     (root / "pyproject.toml").write_text('[project]\nversion = "2.3.4"\n')
     (root / "README.md").write_text("Synthetic documentation, not an integration file")
+    (root / "LICENSE").write_text("Synthetic MIT license")
     monkeypatch.chdir(root)
     subprocess.run(["git", "init", "-q"], check=True)
     subprocess.run(["git", "add", "."], check=True)
@@ -67,7 +68,8 @@ def prepare(fixture):
     exec(compile(code, "<release-workflow>", "exec"), {})
     metadata = dict(line.split("=", 1) for line in output.read_text().splitlines())
     with ZipFile(archive) as package:
-        assert set(package.namelist()) == {"__init__.py", "manifest.json"}
+        assert set(package.namelist()) == {"LICENSE", "__init__.py", "manifest.json"}
+        assert package.read("LICENSE") == b"Synthetic MIT license"
         manifest = json.loads(package.read("manifest.json"))
     assert manifest["version"] == metadata["tag"][1:]
     return metadata

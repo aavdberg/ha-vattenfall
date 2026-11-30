@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.helpers import device_registry, entity_registry
 from homeassistant.setup import async_setup_component
 
+from custom_components.vattenfall import async_remove_entry
 from custom_components.vattenfall.api import PortalAuthError, PortalConnectionError
 from custom_components.vattenfall.config_flow import VattenfallConfigFlow
 from custom_components.vattenfall.connection import (
@@ -39,6 +40,7 @@ from custom_components.vattenfall.oauth import (
     async_verify_identity,
 )
 
+from .conftest import NOW
 from .test_auth import response
 from .test_oauth import callback, mock_session, token
 
@@ -417,7 +419,7 @@ async def test_reconfiguration_during_refresh_cannot_overwrite_new_credentials(h
         "expires_at": time() + 3600,
     }
 
-    async def concurrent_reconfiguration(_tokens):
+    async def concurrent_reconfiguration(_tokens, _state):
         hass.config_entries.async_update_entry(entry, data=replacement)
         return replace(credentials(), refresh_token="obsolete-rotated-token")
 
@@ -493,6 +495,47 @@ async def test_expired_rotated_identity_cannot_switch_account(hass):
     ):
         await RenewableSession(hass, entry).async_credentials()
     assert entry.data == original
+
+
+async def test_refresh_verification_retry_reuses_rotated_credentials(hass):
+    entry = entry_for(hass, replace(credentials(), expires_at=time() - 1))
+    session = mock_session(
+        response(
+            payload=token(
+                id_token="rotated-id-token",
+                refresh_token="rotated-refresh-token",
+                access_token="rotated-access-token",
+            )
+        )
+    )
+    identity = VerifiedIdentity("synthetic-subject", (BP,), time() + 3600)
+    manager = RenewableSession(hass, entry)
+    with (
+        patch("custom_components.vattenfall.oauth.ClientSession", return_value=session),
+        patch(
+            "custom_components.vattenfall.oauth.async_verify_identity",
+            side_effect=[OAuthError("cannot_connect"), identity],
+        ) as verify,
+    ):
+        with pytest.raises(PortalConnectionError, match="cannot_connect"):
+            await manager.async_credentials()
+        result = await RenewableSession(hass, entry).async_credentials()
+    assert result.access_token == "rotated-id-token"
+    assert entry.data["refresh_token"] == "rotated-refresh-token"
+    assert verify.await_count == 2
+    assert session.post.call_count == 1
+
+
+async def test_removed_entry_discards_pending_refresh(hass):
+    entry = entry_for(hass, replace(credentials(), expires_at=time() - 1))
+    first = RenewableSession(hass, entry)
+    first._refresh.id_token = credentials().id_token
+    first._refresh.refresh_token = credentials().refresh_token
+    first._refresh.payload = token()
+    await async_remove_entry(hass, entry)
+    second = RenewableSession(hass, entry)
+    assert second._refresh.payload is None
+    assert first._refresh.payload is None
 
 
 async def prepare_flow(hass):
@@ -621,6 +664,54 @@ async def test_cancellation_during_exchange_cannot_save_result(hass):
     assert flow._login_tokens is None
 
 
+@pytest.mark.parametrize("method", ["manual", "reauth_confirm", "browser_confirm"])
+async def test_cancelled_import_cannot_save_after_validation(hass, method):
+    flow = await prepare_flow(hass)
+    data = {
+        "access_token": "new-manual-token",
+        "subscription_key": "new-manual-key",
+        "vf_context": CONTEXT,
+    }
+    entry = entry_for(hass)
+    original = dict(entry.data)
+    if method == "reauth_confirm":
+        flow.context = {"source": "reauth", "entry_id": entry.entry_id}
+    elif method == "browser_confirm":
+        flow.context = {"source": "reconfigure", "entry_id": entry.entry_id}
+        form = await flow.async_step_browser()
+        nonce = form["description_placeholders"]["pairing_code"].split(".")[-1]
+        await flow.async_step_browser({**data, "browser_session": nonce})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def validate(_hass, _data):
+        started.set()
+        await release.wait()
+        return None
+
+    with (
+        patch(
+            "custom_components.vattenfall.config_flow._validate",
+            side_effect=validate,
+        ),
+        patch.object(flow, "_get_reauth_entry", return_value=entry),
+        patch.object(flow, "_get_reconfigure_entry", return_value=entry),
+        patch.object(flow, "async_update_reload_and_abort") as update,
+        patch.object(flow, "async_create_entry") as create,
+    ):
+        args = {} if method == "browser_confirm" else data
+        task = asyncio.create_task(getattr(flow, f"async_step_{method}")(args))
+        await started.wait()
+        flow.async_remove()
+        release.set()
+        result = await task
+    assert result["type"] == "abort"
+    assert result["reason"] == "login_expired"
+    assert entry.data == original
+    update.assert_not_called()
+    create.assert_not_called()
+
+
 async def test_manual_reconfiguration_removes_renewable_credentials(hass):
     entry = entry_for(hass)
     flow = await prepare_flow(hass)
@@ -691,6 +782,7 @@ async def test_real_ha_connection_refresh_reload_and_reauth_preserve_entities(
             "custom_components.vattenfall.connection.async_refresh",
             return_value=rotated,
         ) as refresh,
+        patch("homeassistant.util.dt.utcnow", return_value=NOW),
     ):
         menu = await hass.config_entries.flow.async_init(
             "vattenfall", context={"source": "user"}

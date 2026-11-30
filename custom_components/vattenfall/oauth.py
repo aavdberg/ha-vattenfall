@@ -213,6 +213,20 @@ class OAuthTokens:
         }
 
 
+@dataclass(repr=False)
+class OAuthRefreshState:
+    """Retain a rotated response only until its identity can be verified."""
+
+    id_token: str | None = None
+    refresh_token: str | None = None
+    payload: dict[str, object] | None = None
+
+    def clear(self) -> None:
+        self.id_token = None
+        self.refresh_token = None
+        self.payload = None
+
+
 @dataclass(frozen=True, repr=False)
 class VerifiedIdentity:
     """Only verified claims necessary for account binding."""
@@ -409,8 +423,13 @@ async def async_authorize(attempt: OAuthAttempt, callback_url: str) -> OAuthToke
         raise OAuthError("cannot_connect") from None
 
 
-async def async_refresh(tokens: OAuthTokens) -> OAuthTokens:
+async def async_refresh(
+    tokens: OAuthTokens, state: OAuthRefreshState | None = None
+) -> OAuthTokens:
     """Refresh once; rotation is returned for atomic config-entry persistence."""
+    retry = state if state is not None else OAuthRefreshState()
+    if retry.id_token != tokens.id_token or retry.refresh_token != tokens.refresh_token:
+        retry.clear()
     try:
         async with (
             asyncio.timeout(45),
@@ -418,18 +437,29 @@ async def async_refresh(tokens: OAuthTokens) -> OAuthTokens:
                 cookie_jar=DummyCookieJar(), timeout=ClientTimeout(total=20)
             ) as session,
         ):
-            payload, _ = await _post_token(
-                session,
-                {
-                    "grant_type": "refresh_token",
-                    "client_id": APP_CLIENT_ID,
-                    "refresh_token": tokens.refresh_token,
-                    "scope": tokens.scope,
-                },
-            )
+            if retry.payload is None:
+                payload, _ = await _post_token(
+                    session,
+                    {
+                        "grant_type": "refresh_token",
+                        "client_id": APP_CLIENT_ID,
+                        "refresh_token": tokens.refresh_token,
+                        "scope": tokens.scope,
+                    },
+                )
+                retry.id_token = tokens.id_token
+                retry.refresh_token = tokens.refresh_token
+                retry.payload = payload
             attempt = OAuthAttempt("", "", tokens.scope, 0, tokens.nonce)
-            return await _validated_tokens(session, payload, attempt, tokens)
+            refreshed = await _validated_tokens(session, retry.payload, attempt, tokens)
+            retry.clear()
+            return refreshed
+    except OAuthError as err:
+        if err.outcome not in ("cannot_connect", "rate_limited"):
+            retry.clear()
+        raise
     except _Stopped as stopped:
+        retry.clear()
         raise OAuthError(
             "cannot_connect"
             if stopped.status is not None and stopped.status >= 500
