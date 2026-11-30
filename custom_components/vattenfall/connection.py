@@ -13,7 +13,13 @@ from homeassistant.core import HomeAssistant
 
 from .api import PortalAuthError, PortalConnectionError, PortalCredentials
 from .const import CONF_ACCESS_TOKEN, CONF_SUBSCRIPTION_KEY, CONF_VF_CONTEXT
-from .oauth import OAuthError, OAuthTokens, async_refresh, async_verify_identity
+from .oauth import (
+    OAuthError,
+    OAuthRefreshState,
+    OAuthTokens,
+    async_refresh,
+    async_verify_identity,
+)
 
 _PORTAL = "https://www.vattenfall.nl/service/mijn-vattenfall/"
 _PORTAL_SCRIPT_LIMIT = 8_388_608
@@ -189,6 +195,7 @@ class RenewableSession:
         self._entry = entry
         self._lock = asyncio.Lock()
         self._verified = False
+        self._refresh = OAuthRefreshState()
 
     async def async_credentials(self) -> PortalCredentials:
         async with self._lock:
@@ -204,7 +211,7 @@ class RenewableSession:
                     data["nonce"],
                 )
                 if time() >= tokens.expires_at - 120:
-                    tokens = await async_refresh(tokens)
+                    tokens = await async_refresh(tokens, self._refresh)
                     self._check_current(data)
                     self._check_account(tokens.customer_ids)
                     self._hass.config_entries.async_update_entry(
@@ -256,6 +263,7 @@ class RenewableSession:
             or self._hass.config_entries.async_get_entry(self._entry.entry_id)
             is not self._entry
         ):
+            self._refresh.clear()
             raise PortalConnectionError(
                 "Vattenfall credentials changed during authentication"
             )

@@ -3,6 +3,12 @@ import {PORTAL_URL, CONTRACTS_URL, allowedHaUrl, sessionHeaders, connectInHa, de
 export function createCompanion(api, now = Date.now) {
   let busy = false;
   let generation = 0;
+  let mutations = Promise.resolve();
+  const mutate = (operation) => {
+    const pending = mutations.then(operation, operation);
+    mutations = pending.catch(() => {});
+    return pending;
+  };
   const status = async (state, origin = "") => {
     await api.storage.session.set({status: {state, origin}});
     await api.action.setBadgeText({text: ["paired", "armed"].includes(state) ? "ON" : state === "received" ? "OK" : state === "error" ? "!" : ""});
@@ -15,36 +21,49 @@ export function createCompanion(api, now = Date.now) {
     await clear();
     await status("error");
   };
+  const cancelled = () => {
+    throw new Error("setup_cancelled");
+  };
   return {
-    async connect() {
+    connect() {
       if (busy) throw new Error("transfer_in_progress");
-      generation++;
-      await clear();
-      const [tab] = await api.tabs.query({active: true, currentWindow: true});
-      if (!tab?.id || !tab.url || !allowedHaUrl(tab.url)) throw new Error("unsafe_ha");
-      const origin = new URL(tab.url).origin;
-      const [execution] = await api.scripting.executeScript({
-        target: {tabId: tab.id}, world: "MAIN", func: connectInHa, args: [origin],
+      const attempt = ++generation;
+      return mutate(async () => {
+        await clear();
+        const [tab] = await api.tabs.query({active: true, currentWindow: true});
+        if (attempt !== generation) return cancelled();
+        if (!tab?.id || !tab.url || !allowedHaUrl(tab.url)) throw new Error("unsafe_ha");
+        const origin = new URL(tab.url).origin;
+        const [execution] = await api.scripting.executeScript({
+          target: {tabId: tab.id}, world: "MAIN", func: connectInHa, args: [origin],
+        });
+        if (attempt !== generation) return cancelled();
+        if (!execution?.result?.flowId || !execution.result.nonce) throw new Error("open_browser_setup");
+        const portal = await api.tabs.create({url: "about:blank", active: true});
+        if (attempt !== generation) return cancelled();
+        const pairing = {haTabId: tab.id, origin, ...execution.result, portalTabId: portal.id, expiresAt: now() + 600000, armed: false};
+        await api.storage.session.set({pairing});
+        await api.alarms.create("pair-expiry", {when: pairing.expiresAt});
+        await status("paired", origin);
+        await api.tabs.update(portal.id, {url: PORTAL_URL});
       });
-      if (!execution?.result?.flowId || !execution.result.nonce) throw new Error("open_browser_setup");
-      const portal = await api.tabs.create({url: "about:blank", active: true});
-      const pairing = {haTabId: tab.id, origin, ...execution.result, portalTabId: portal.id, expiresAt: now() + 600000, armed: false};
-      await api.storage.session.set({pairing});
-      await api.alarms.create("pair-expiry", {when: pairing.expiresAt});
-      await status("paired", origin);
-      await api.tabs.update(portal.id, {url: PORTAL_URL});
     },
-    async transfer() {
-      const {pairing} = await api.storage.session.get("pairing");
-      if (!pairing || pairing.expiresAt <= now()) throw new Error("expired_setup");
-      const [tab] = await api.tabs.query({active: true, currentWindow: true});
-      if (tab?.id !== pairing.portalTabId || !tab.url ||
-          new URL(tab.url).origin + new URL(tab.url).pathname !== PORTAL_URL) {
-        throw new Error("choose_portal_account_first");
-      }
-      await api.storage.session.set({pairing: {...pairing, armed: true}});
-      await status("armed", pairing.origin);
-      await api.tabs.update(pairing.portalTabId, {url: PORTAL_URL});
+    transfer() {
+      const attempt = generation;
+      return mutate(async () => {
+        const {pairing} = await api.storage.session.get("pairing");
+        if (attempt !== generation) return cancelled();
+        if (!pairing || pairing.expiresAt <= now()) throw new Error("expired_setup");
+        const [tab] = await api.tabs.query({active: true, currentWindow: true});
+        if (attempt !== generation) return cancelled();
+        if (tab?.id !== pairing.portalTabId || !tab.url ||
+            new URL(tab.url).origin + new URL(tab.url).pathname !== PORTAL_URL) {
+          throw new Error("choose_portal_account_first");
+        }
+        await api.storage.session.set({pairing: {...pairing, armed: true}});
+        await status("armed", pairing.origin);
+        await api.tabs.update(pairing.portalTabId, {url: PORTAL_URL});
+      });
     },
     async capture(details) {
       if (busy) return;
@@ -81,8 +100,10 @@ export function createCompanion(api, now = Date.now) {
     },
     async disconnect() {
       generation++;
-      await clear();
-      await status("disconnected");
+      await mutate(async () => {
+        await clear();
+        await status("disconnected");
+      });
     },
     async expire() {
       const {pairing} = await api.storage.session.get("pairing");
@@ -117,8 +138,8 @@ if (typeof chrome !== "undefined" && chrome.runtime?.id) {
       try {
         await companion[message.type]();
         respond({ok: true});
-      } catch {
-        await companion.fail();
+      } catch (error) {
+        if (error.message !== "setup_cancelled") await companion.fail();
         respond({ok: false});
       }
     })();
